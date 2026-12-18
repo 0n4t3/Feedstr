@@ -14,9 +14,6 @@ Nostr protocol.
 
 [Usage guide](usage/) · Source Code: [GitHub](https://github.com/0n4t3/feedstr) - [NGit](https://gitworkshop.dev/npub1jy90jpcdl447ae3lp4924s65khdpvnttkg7fepmvmafycusyueksrvllx9/relay.ngit.dev/Feedstr)
 
-> **Warning!** *Feedstr is heavily AI assisted, and has*
-> *only had a couple weeks of real world usage. Use caution.*
-
 ## Why Feedstr?
 Feedstr was born out of the highly personalized annoyance of wanting private RSS feed sync, but not wanting to host my own FreshRSS instance (the only publicly accessible service on my home server at that time). Since then, however, it's also grown to support a handful of additional protocols beyond standard RSS. Feedstr offers both optional E2E encrypted sync (relying on either community relays or self hosted relays), and supports the following additonal protocols:
 
