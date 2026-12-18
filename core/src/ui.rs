@@ -186,7 +186,14 @@ enum Dialog {
         busy: bool,
         error: Option<String>,
     },
+    /// What the web version can't do, shown once after the first sign-in.
+    #[cfg(target_arch = "wasm32")]
+    WebNotice,
 }
+
+/// Set once the web version's [`Dialog::WebNotice`] has been shown.
+#[cfg(target_arch = "wasm32")]
+const WEB_NOTICE_KEY: &str = "web_notice_shown";
 
 #[derive(Clone, Copy, PartialEq)]
 enum SettingsTab {
@@ -575,6 +582,12 @@ impl App {
                     self.screen = Screen::Main;
                     self.login = LoginForm::default();
                     self.reload();
+                    // Not over a dialog already open (Add feed, say): shown at a later sign-in then.
+                    #[cfg(target_arch = "wasm32")]
+                    if self.dialog.is_none() && self.db.meta(WEB_NOTICE_KEY).ok().flatten().is_none() {
+                        let _ = self.db.set_meta(WEB_NOTICE_KEY, "1");
+                        self.dialog = Some(Dialog::WebNotice);
+                    }
                 }
                 Msg::ConnectLink(link) => self.login.connect_link = Some(link),
                 Msg::LoginFailed(error) if self.screen == Screen::Login => {
@@ -920,9 +933,18 @@ impl App {
             let edit = TextEdit::singleline(&mut self.login.sync_key).password(true).hint_text("nsec1…");
             let response = ui.add_enabled(enabled, edit.desired_width(f32::INFINITY));
             let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if ui.add_enabled(enabled, wide(primary_button("Sign in"), ui)).clicked() || submit {
-                self.sign_in(Login::SyncKey(self.login.sync_key.clone()));
-            }
+            // Signing in with the key you have, or making a new one, side by side.
+            ui.horizontal(|ui| {
+                let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                let sign_in = primary_button("Sign in").min_size(vec2(half, 32.0));
+                if ui.add_enabled(enabled, sign_in).clicked() || submit {
+                    self.sign_in(Login::SyncKey(self.login.sync_key.clone()));
+                }
+                if ui.add_enabled(enabled, wide(Button::new("Create new"), ui)).clicked() {
+                    let nsec = Keys::generate().secret_key().to_bech32().expect("bech32 encoding can't fail");
+                    self.dialog = Some(Dialog::NewSyncKey { nsec });
+                }
+            });
         });
         ui.add_space(12.0);
         card(ui, |ui| {
@@ -965,12 +987,6 @@ impl App {
             });
         } else if let Some(error) = &self.login.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        ui.add_space(16.0);
-        ui.label(RichText::new("New here?").weak());
-        if ui.add_enabled(enabled, Button::new("Create a Sync Key")).clicked() {
-            let nsec = Keys::generate().secret_key().to_bech32().expect("bech32 encoding can't fail");
-            self.dialog = Some(Dialog::NewSyncKey { nsec });
         }
     }
 
@@ -2010,6 +2026,24 @@ impl App {
                                 open = false;
                             }
                         });
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    Dialog::WebNotice => {
+                        ui.label(RichText::new("Welcome to Feedstr").size(18.0).strong());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label("Please be aware that, due to browser sandboxing, the web version is ");
+                            ui.label(RichText::new("unable").strong());
+                            ui.label(
+                                " to fetch remote feeds with the exception of Nostr blogs. It's intended to be used \
+                                 alongside the desktop &/or mobile app, to read content already fetched and processed \
+                                 by your device.",
+                            );
+                        });
+                        ui.add_space(8.0);
+                        if ui.add(primary_button("Got it")).clicked() {
+                            open = false;
+                        }
                     }
                 }
                 reveal_editing(ui, &mut self.reveal_editing);
@@ -3106,7 +3140,7 @@ fn route_picker(ui: &mut Ui, input: &str, route: &mut Route, busy: bool) {
 /// The version shown in About (the same as `versionName` in
 /// droid/app/build.gradle.kts, and the Flatpak's newest release in
 /// flatpak/top.dns7.feedstr.Feedstr.metainfo.xml).
-const VERSION: &str = "v0.2";
+const VERSION: &str = "v1.0";
 
 /// What Feedstr is, and where to read more.
 fn about(ui: &mut Ui) {

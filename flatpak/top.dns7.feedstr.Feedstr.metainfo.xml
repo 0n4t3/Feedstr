@@ -37,6 +37,13 @@
   <releases>
     <!-- The same version as versionName in droid/app/build.gradle.kts
          and VERSION in core/src/ui.rs (there with a "v" in front). -->
+    <release version="1.0" date="2026-12-18">
+      <description>
+        <p>Signing in is simpler: enter your Sync Key and sign in, or create a new one, from the same place.</p>
+        <p>Backups too big to import again leave out the text of articles that aren't favorites, instead of failing.</p>
+        <p>Security fixes: stricter checks on where feeds, redirects and Nostr lookups may lead, limits on what servers and relays can send, and updated libraries.</p>
+      </description>
+    </release>
     <release version="0.2" date="2026-11-23">
       <description>
         <p>Sync is now optional on desktop and Android: use Feedstr as a plain feed reader on one device, and turn on sync later if you want it.</p>

@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // versionName matches the Flatpak's release (flatpak/top.dns7.feedstr.Feedstr.metainfo.xml).
-        versionCode = 7
-        versionName = "v0.2"
+        versionCode = 8
+        versionName = "v1.0"
     }
 
     sourceSets {

@@ -27,11 +27,11 @@ noted under [Platform notes](#platform-notes).
 Downloads are on the
 [latest release](https://github.com/0n4t3/feedstr/releases/latest).
 
-- **Linux:** download the Flatpak (`Feedstr-flatpak_v0.2.flatpak`) and
-  install it with `flatpak install Feedstr-flatpak_v0.2.flatpak`, then run it
+- **Linux:** download the Flatpak (`Feedstr-flatpak_v1.0.flatpak`) and
+  install it with `flatpak install Feedstr-flatpak_v1.0.flatpak`, then run it
   from your app launcher or with `flatpak run top.dns7.feedstr.Feedstr`.
-- **Android:** download the APK and install it: `Feedstr-android-arm64_v0.2.apk`
-  for phones and tablets, `Feedstr-android-x86_64_v0.2.apk` for emulators and
+- **Android:** download the APK and install it: `Feedstr-android-arm64_v1.0.apk`
+  for phones and tablets, `Feedstr-android-x86_64_v1.0.apk` for emulators and
   x86 devices. Your phone may ask you to allow installing apps from your
   browser or file manager first.
 - **Web:** open the [web client](https://feedstr.dns7.top/client/) in your browser, or host it yourself (see
@@ -56,11 +56,11 @@ Feedstr has no accounts of its own. Your data is synced under a Nostr key and
 encrypted to it, so whoever holds the key can read it. To sync, choose one of
 these:
 
-- **Create a Sync Key:** Feedstr makes a new key (`nsec1…`) for you. Copy it
-  somewhere safe, like a password manager. If you lose it, your synced data
-  can't be recovered, and anyone who has it can read your data.
 - **Sync Key:** paste a key you already have, such as one created on another
-  device or your existing Nostr key.
+  device or your existing Nostr key, and press **Sign in**. Or press
+  **Create new** next to it, and Feedstr makes a new key (`nsec1…`) for you.
+  Copy it somewhere safe, like a password manager. If you lose it, your synced
+  data can't be recovered, and anyone who has it can read your data.
 - **Remote signer:** paste a `bunker://…` address (NIP-46). The key stays with
   the signer and never touches this device.
 - **Signer app** (Android only, shown when one is installed): Amber or another
@@ -437,7 +437,7 @@ articles show up after they sync.
   address, not `@name`.
 - Feedstr needs WebGL.
 
-**Hosting it yourself:** serve the files from `Feedstr-web_v0.2.tar.gz` over HTTPS
+**Hosting it yourself:** serve the files from `Feedstr-web_v1.0.tar.gz` over HTTPS
 at an address of their own (a separate domain or subdomain, not a folder next
 to other pages). With **Remember me**, your Sync Key is kept in the browser's
 storage for that address, where any page at the same address could read it.

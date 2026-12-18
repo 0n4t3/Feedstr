@@ -12,19 +12,17 @@ title: Feedstr
 A feed reader, written in Rust, that syncs your feeds and other content over the decentralized
 Nostr protocol.
 
-[Usage guide](usage/) · [Source code on GitHub](https://github.com/0n4t3/feedstr)
+[Usage guide](usage/) · Source Code: [GitHub](https://github.com/0n4t3/feedstr) - [NGit](https://gitworkshop.dev/npub1jy90jpcdl447ae3lp4924s65khdpvnttkg7fepmvmafycusyueksrvllx9/relay.ngit.dev/Feedstr)
 
 > **Warning!** *Feedstr is heavily AI assisted, and has*
 > *only had a couple weeks of real world usage. Use caution.*
 
 ## Why Feedstr?
-Feedstr was born out of the highly personalized annoyance of wanting private RSS feed sync, but not wanting to host my own FreshRSS instance (the only publicly accessible service on my home server right now). Feedstr attempts to solve that, syncing feeds, read/unread status, and favorites using the decentralized Nostr protocol - relying on either community relays (default), or a multi purpose self hosted relay. Since starting it, it's grown to support a handful of other protocols in addition to standard RSS.
+Feedstr was born out of the highly personalized annoyance of wanting private RSS feed sync, but not wanting to host my own FreshRSS instance (the only publicly accessible service on my home server at that time). Since then, however, it's also grown to support a handful of additional protocols beyond standard RSS. Feedstr offers both optional E2E encrypted sync (relying on either community relays or self hosted relays), and supports the following additonal protocols:
 
-## RSS++
-In addition to standard RSS/ATOM feeds, Feedstr now support following content on:
 - **Nostr NIP-23 Blogs** - both of all followed users (enabled/disabled), and individually added feeds
 - **YouTube channels**, which can be added by pasting a YouTube channel link, following either all content or only standard videos (filtering out shorts & livestreams)
-- Blogs on **Tor & I2P**, using your local Tor/I2P router as a proxy for Onion/I2P domains
+- Feeds on **Tor & I2P**, using your local Tor/I2P router as a proxy for Onion/I2P domains
 - **Gemini Capsules**, which can be followed like standard HTTP websites
 - **NSites**, which can be followed via RSS links within them, or by listing page updates if no RSS link on said NSite is present 
 
@@ -39,8 +37,7 @@ There's currently no means of automatically updating Feedstr, aside from Android
 ## Usage
 
 #### Setting Up:
-* Don't want to sync? In the desktop or Android app, choose "Disable Sync" on the first screen and Feedstr works as a plain feed reader, no Nostr key needed. You can turn on sync later in the "Sync" settings, and what you already have comes along.
-* If you don't know what the heck a Nostr is, choose "Create a sync key" at the bottom and save it in your password manager. *(you do use a password manager, right? because you should.)* This is a private key, it keeps your data end to end encrypted. Don't lose it or give it to anyone else.
+* If you don't know what the heck a Nostr is, choose "Create a sync key" and save it in your password manager. *(you do use a password manager, right? because you should.)* This is a private key, it keeps your data end to end encrypted. Don't lose it or give it to anyone else.
 * If you do know what a Nostr is, sign in with your nsec bunker - or if you're on the web client - your web extension. Configure your relays in the "Sync" settings (such as adding any paid/self-hosted relays you use), and you'll likely want to enable displaying NIP-23 blog posts from users you already follow in the "Socials" section.
 
 #### Adding Content
@@ -52,7 +49,7 @@ In Settings/"Import & Export" you can import an OPML subscription list. You can 
 * **Tor & I2P** sites can be followed as well, and any .onion or .i2p domain will automatically be tagged to be fetched using those protocols.
 
 #### Tor & I2P Setup
-Rolling your own darknet router is probably one step below the rolling your own cryptography on the 'please don't do that' ladder, so Feedstr relies on your Tor & I2P router for fetching content on those networks. See the [Tor & I2P section](https://feedstr.dns7.top/usage/#tor-and-i2p) of the guide. Once setup, if the router is running it'll fetch any feeds on those networks. Additionally, in the Tor/I2P settings you can set the program to use Tor to fetch all clearnet content as well as Onion services.
+Rolling your own darknet router is probably one step below the rolling your own cryptography on the 'please don't do that' ladder, so Feedstr relies on your Tor & I2P router for fetching content on those networks. See the [Tor & I2P section](https://feedstr.dns7.top/usage/#tor-and-i2p) of the guide. Once setup, if the router is running it'll fetch any feeds on those networks. Additionally, in the Tor/I2P settings you can set the program to use Tor to fetch all clearnet.
 
 Nothing will break, however, if you fetch your feeds without running Tor or I2P. You obviously won't see feed updates, but the feature was designed with the intention that you may only actually have Tor & I2P running on some devices but not others, or only occasionally. All your other feeds will fetch, and you'll be able to see the existing Tor/I2P feeds that were previously fetched and cached.
 
@@ -68,17 +65,4 @@ Nothing will break, however, if you fetch your feeds without running Tor or I2P.
   versions, and total sandboxing in the web version
 - **Local Only categories:** Fine tune what's actually synced
 
-#### Potential Future Features
-- Windows builds
-- PWA support
-- Social bookmarking and quotes (optional)
-- Fetching links and bookmarks from ActivityPub, AT Protocol and Nostr users
-- A tool to import and export full feed data (read status, favorites, etc.)
-  from FreshRSS and other readers
-- A page archive tool
-- Text To Speech reading
-- Feed subgroups
-- Text-to-speech narration
-
-## Building
-Coming soon. For now, ask a clanker.
+* Contribute or open an issue on [Github](https://github.com/0n4t3/Feedstr) or [NGit](https://gitworkshop.dev/npub1jy90jpcdl447ae3lp4924s65khdpvnttkg7fepmvmafycusyueksrvllx9/relay.ngit.dev/Feedstr)

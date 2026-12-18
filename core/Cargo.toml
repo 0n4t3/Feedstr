@@ -1,6 +1,6 @@
 [package]
 name = "feedstr-core"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -16,14 +16,14 @@ feed-rs = "3.0.0"
 flate2 = "1.1.10"
 futures = "0.3.34"
 log = "0.4.34"
-nostr-connect = "0.45.3"
-nostr-sdk = "0.45.6"
+nostr-connect = "0.45.4"
+nostr-sdk = "0.45.7"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 quick-xml = "0.42"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "gzip", "brotli"] }
 rusqlite = { version = "0.42.0", features = ["backup", "bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.11.1"
 tokio = { version = "1.54.1", features = ["macros", "sync"] }
 
@@ -69,4 +69,4 @@ uuid = { version = "1.29.0", features = ["js"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
-nostr-sdk = { version = "0.45.6", features = ["local-relay"] }
+nostr-sdk = { version = "0.45.7", features = ["local-relay"] }
