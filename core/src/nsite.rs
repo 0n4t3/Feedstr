@@ -607,39 +607,15 @@ async fn own_feed(blobs: &Blobs<'_>, files: &Files, base: &str) -> Result<Option
 }
 
 /// The servers whose names don't lead to this device or its local network
-/// (natively: looked up here). A site's server list could otherwise have
-/// Feedstr send requests into the local network under a name that looks
-/// like any other. (Requests that do no more than the site could do itself,
-/// as the files have to match their hashes, but still.) Servers whose name
-/// can't be found are left out too.
-#[cfg(not(target_arch = "wasm32"))]
+/// (natively: looked up here; see [`feeds::leading_outside`]). Downloads go
+/// through a client that checks again when connecting, so a name that
+/// changes where it leads, or a redirect, can't get there either.
 async fn outside_local_network(servers: Vec<String>) -> Vec<String> {
     #[cfg(test)]
     if tests::LOCAL_SERVERS.get() {
         return servers;
     }
-    let mut kept = Vec::new();
-    for server in servers {
-        let Ok(url) = Url::parse(&server) else { continue };
-        let Some(host) = url.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string()) else {
-            continue;
-        };
-        let lookup =
-            within(DOWNLOAD_TIMEOUT, tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(443))));
-        if let Ok(Ok(addresses)) = lookup.await {
-            let addresses: Vec<std::net::SocketAddr> = addresses.collect();
-            if !addresses.is_empty() && !addresses.iter().any(|a| feeds::is_local_ip(a.ip())) {
-                kept.push(server);
-            }
-        }
-    }
-    kept
-}
-
-/// In the browser, which decides where pages may send requests.
-#[cfg(target_arch = "wasm32")]
-async fn outside_local_network(servers: Vec<String>) -> Vec<String> {
-    servers
+    feeds::leading_outside(servers).await
 }
 
 /// Downloads files from a site's Blossom servers.

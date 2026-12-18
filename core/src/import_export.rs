@@ -138,14 +138,33 @@ pub struct OpmlImport {
     /// Feeds that weren't subscribed before; they still need fetching.
     pub added: Vec<String>,
     pub already_subscribed: usize,
+    /// Entries left out: not addresses of feeds Feedstr can fetch (`file:`, say).
+    pub skipped: usize,
+    /// Of `added`, the feeds on this device or its local network, going by
+    /// their address: named when importing, so a file from someone else
+    /// can't quietly have every device send requests into the local network.
+    pub local: Vec<String>,
+}
+
+/// Whether an imported address is one Feedstr can fetch: a web, Gemini,
+/// nsite or Nostr feed.
+fn importable(url: &str) -> bool {
+    let web = crate::html::is_web_link(url);
+    web || crate::gemini::typed_url(url).is_ok() || crate::nsite::Site::parse_url(url).is_some() || {
+        crate::longform::is_nostr(url) && crate::longform::parse_author(url).is_some()
+    }
 }
 
 /// Subscribes to every feed in an OPML file. Its folders become categories,
 /// except for feeds that already have one.
 pub fn import_opml(db: &Db, xml: &str) -> Result<OpmlImport> {
     let known = db.all_feeds()?;
-    let mut import = OpmlImport { added: Vec::new(), already_subscribed: 0 };
+    let mut import = OpmlImport { added: Vec::new(), already_subscribed: 0, skipped: 0, local: Vec::new() };
     for feed in parse_opml(xml)? {
+        if !importable(&feed.url) {
+            import.skipped += 1;
+            continue;
+        }
         let existing = known.iter().find(|f| f.url == feed.url);
         if existing.is_some_and(|f| f.subscribed) {
             import.already_subscribed += 1;
@@ -153,6 +172,9 @@ pub fn import_opml(db: &Db, xml: &str) -> Result<OpmlImport> {
             db.set_subscribed(&feed.url, true)?;
             db.set_title_if_empty(&feed.url, &feed.title)?;
             import.added.push(feed.url.clone());
+            if reqwest::Url::parse(&feed.url).is_ok_and(|url| crate::feeds::is_local_address(&url)) {
+                import.local.push(feed.url.clone());
+            }
         }
         if !feed.category.is_empty() && existing.is_none_or(|f| f.category.is_empty()) {
             db.set_category(&feed.url, &feed.category)?;
@@ -199,6 +221,25 @@ impl Backup {
         }
     }
 
+    /// Leaves out the text of every article that isn't a favorite. Those
+    /// articles are dated as old as can be, so importing the backup never
+    /// replaces the text a device already has with nothing.
+    fn leave_out_text(&mut self) {
+        let favorites: HashSet<&String> = self
+            .state
+            .items
+            .iter()
+            .filter(|(_, state)| state.f.as_ref().is_some_and(|f| f.0))
+            .map(|(k, _)| k)
+            .collect();
+        for item in self.feeds.values_mut().flat_map(|feed| feed.items.iter_mut()) {
+            if !favorites.contains(item.0) && !item.1.content.is_empty() {
+                item.1.content.clear();
+                item.1.t = 0;
+            }
+        }
+    }
+
     /// Moves timestamps before `min` (ms) up to it, so the changes count as
     /// made after an erase at `min - 1`.
     fn lift_times(&mut self, min: i64) {
@@ -221,7 +262,46 @@ impl Backup {
 }
 
 /// Everything Feedstr stores for this account, except the Sync Key and device settings.
-pub fn export_backup(db: &Db) -> Result<String> {
+/// A backup file's contents, and whether the text of articles that aren't
+/// favorites was left out to keep it small enough to import again.
+pub struct BackupFile {
+    pub json: String,
+    pub text_left_out: bool,
+}
+
+/// Everything this device has, as a backup file. If it would be too big to
+/// import again, the text of articles that aren't favorites is left out:
+/// they keep their titles and links, and their feeds usually still have them.
+pub fn export_backup(db: &Db) -> Result<BackupFile> {
+    export_backup_within(db, MAX_IMPORT_BYTES)
+}
+
+/// [`export_backup`], at most `max` bytes.
+fn export_backup_within(db: &Db, max: usize) -> Result<BackupFile> {
+    let mut backup = backup(db)?;
+    let json = serde_json::to_string_pretty(&backup)?;
+    if json.len() <= max {
+        return Ok(BackupFile { json, text_left_out: false });
+    }
+    backup.leave_out_text();
+    let json = serde_json::to_string_pretty(&backup)?;
+    if json.len() > max {
+        bail!(
+            "the backup would be too big to import again (over {} MB), even without the text of articles that \
+             aren't favorites",
+            max >> 20
+        );
+    }
+    Ok(BackupFile { json, text_left_out: true })
+}
+
+/// Everything this device has, kept in the database while an erase replaces
+/// it (see [`Db::restore_kept`]): all of it, since it's never a file to import.
+pub(crate) fn kept_backup(db: &Db) -> Result<String> {
+    Ok(serde_json::to_string(&backup(db)?)?)
+}
+
+fn backup(db: &Db) -> Result<Backup> {
     // Everything this device has, including feeds it doesn't sync.
     let mut subscriptions = db.local_subscriptions()?;
     // The salt names this account's documents on relays, and an erase is about
@@ -234,19 +314,14 @@ pub fn export_backup(db: &Db) -> Result<String> {
     for feed in db.all_feeds()? {
         feeds.insert(feed.url.clone(), db.feed_backup(&feed.url)?);
     }
-    let backup = Backup {
+    Ok(Backup {
         format: BACKUP_FORMAT.into(),
         version: BACKUP_VERSION,
         exported_at: now_ms(),
         subscriptions,
         feeds,
         state: db.all_state()?,
-    };
-    let json = serde_json::to_string_pretty(&backup)?;
-    if json.len() > MAX_IMPORT_BYTES {
-        bail!("the backup would be too big to import again (over {} MB)", MAX_IMPORT_BYTES >> 20);
-    }
-    Ok(json)
+    })
 }
 
 /// Turns an imported file into text, refusing files too big to import.
@@ -281,7 +356,7 @@ pub fn import_backup(db: &Db, json: &str) -> Result<BackupImport> {
     import(db, backup)
 }
 
-/// Puts back what [`export_backup`] saved just before this device's data was
+/// Puts back what [`kept_backup`] saved just before this device's data was
 /// erased because the account's was, with every change dated `after` (ms) or
 /// later, so it counts as made after the erase (see [`Db::joining_account`]).
 pub(crate) fn restore_after_erase(db: &Db, json: &str, after: i64) -> Result<()> {
@@ -362,6 +437,24 @@ mod tests {
     }
 
     #[test]
+    fn opml_imports_only_fetchable_feeds_and_names_local_ones() {
+        let db = Db::open_memory().unwrap();
+        let xml = r#"<opml version="2.0"><body>
+            <outline type="rss" text="Web" xmlUrl="https://a.example/feed"/>
+            <outline type="rss" text="Router" xmlUrl="http://192.168.1.1/reboot"/>
+            <outline type="rss" text="Gemini" xmlUrl="gemini://capsule.example/"/>
+            <outline type="rss" text="Local file" xmlUrl="file:///etc/passwd"/>
+            <outline type="rss" text="No scheme" xmlUrl="b.example/feed"/>
+            <outline type="rss" text="Script" xmlUrl="javascript:alert(1)"/>
+          </body></opml>"#;
+        let import = import_opml(&db, xml).unwrap();
+        assert_eq!(import.added, ["https://a.example/feed", "http://192.168.1.1/reboot", "gemini://capsule.example/"]);
+        assert_eq!(import.skipped, 3);
+        assert_eq!(import.local, ["http://192.168.1.1/reboot"]);
+        assert!(!db.subscribed_feeds().unwrap().iter().any(|url| url.starts_with("file:")));
+    }
+
+    #[test]
     fn opml_round_trip() {
         let feed = |url: &str, category: &str| OpmlFeed {
             url: url.into(),
@@ -412,7 +505,7 @@ mod tests {
     #[test]
     fn backup_restores_everything_on_another_device() {
         let (db, a, b) = sample();
-        let backup = export_backup(&db).unwrap();
+        let backup = export_backup(&db).unwrap().json;
         let other = Db::open_memory().unwrap();
         let import = import_backup(&other, &backup).unwrap();
         assert_eq!((import.feeds, import.items), (1, 2));
@@ -426,10 +519,39 @@ mod tests {
     }
 
     #[test]
+    fn backups_too_big_to_import_leave_out_the_text_of_articles_that_arent_favorites() {
+        let (db, a, b) = sample();
+        let feed = "https://example.com/feed";
+        let long = |guid: &str| {
+            let item =
+                Item { title: guid.into(), content: format!("{guid} {}", "x".repeat(10_000)), ..Default::default() };
+            (guid.to_string(), Item { published: 5, t: 5_000, ..item })
+        };
+        db.store_fetched(feed, "Example", "https://example.com", &[long("a"), long("b")]).unwrap();
+        let text = |db: &Db, key: &str| db.feed_backup(feed).unwrap().items[key].content.clone();
+        let whole = export_backup_within(&db, usize::MAX).unwrap();
+        assert!(!whole.text_left_out);
+        // Too big: only the favorite (b) keeps its text.
+        let file = export_backup_within(&db, whole.json.len() - 1).unwrap();
+        assert!(file.text_left_out && file.json.len() < whole.json.len() - 10_000);
+        let other = Db::open_memory().unwrap();
+        import_backup(&other, &file.json).unwrap();
+        assert_eq!(other.items(&View::All, false).unwrap().len(), 2);
+        assert!(text(&other, &a).is_empty() && text(&other, &b).starts_with("b "));
+        // Importing it where the text is still there keeps the text.
+        import_backup(&db, &file.json).unwrap();
+        assert!(text(&db, &a).starts_with("a "));
+        // Still too big: refused.
+        assert!(export_backup_within(&db, 1_000).is_err());
+        // What's kept through an erase always has everything.
+        assert!(kept_backup(&db).unwrap().contains("a xxx"));
+    }
+
+    #[test]
     fn backups_leave_the_relay_list_alone() {
         let (db, _, _) = sample();
         crate::worker::set_relays(&db, &["wss://mine.example".into()]).unwrap();
-        let backup = export_backup(&db).unwrap();
+        let backup = export_backup(&db).unwrap().json;
         assert!(!backup.contains("mine.example"));
         let other = Db::open_memory().unwrap();
         crate::worker::set_relays(&other, &["wss://theirs.example".into()]).unwrap();
@@ -447,18 +569,18 @@ mod tests {
         theirs.set_subscribed(feed, true).unwrap();
         theirs.set_route(feed, "tor").unwrap();
         let ours = Db::open_memory().unwrap();
-        import_backup(&ours, &export_backup(&theirs).unwrap()).unwrap();
+        import_backup(&ours, &export_backup(&theirs).unwrap().json).unwrap();
         assert_eq!(ours.route(feed).unwrap(), "tor");
         // A newer backup saying "directly" changes nothing.
         theirs.set_route(feed, "").unwrap();
-        import_backup(&ours, &export_backup(&theirs).unwrap()).unwrap();
+        import_backup(&ours, &export_backup(&theirs).unwrap().json).unwrap();
         assert_eq!(ours.route(feed).unwrap(), "tor");
     }
 
     #[test]
     fn importing_an_old_backup_keeps_newer_changes() {
         let (db, a, _) = sample();
-        let backup = export_backup(&db).unwrap();
+        let backup = export_backup(&db).unwrap().json;
         db.set_read(std::slice::from_ref(&a), false).unwrap();
         db.set_subscribed("https://example.com/feed", false).unwrap();
         import_backup(&db, &backup).unwrap();
@@ -503,7 +625,7 @@ mod tests {
     fn times_from_the_future_in_a_backup_dont_stick() {
         let (db, a, _) = sample();
         let feed = "https://example.com/feed";
-        let mut json: serde_json::Value = serde_json::from_str(&export_backup(&db).unwrap()).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&export_backup(&db).unwrap().json).unwrap();
         // A hand-edited backup whose changes claim to be the newest there can ever be.
         json["subscriptions"]["feeds"][feed][1] = i64::MAX.into();
         json["state"]["items"][&a]["r"][1] = i64::MAX.into();
@@ -527,7 +649,7 @@ mod tests {
     #[test]
     fn importing_a_backup_never_erases() {
         let (db, _, _) = sample();
-        let backup = export_backup(&db).unwrap();
+        let backup = export_backup(&db).unwrap().json;
         assert!(!backup.contains("erased_at"));
         // Even a hand-edited backup that says "erased" doesn't erase anything.
         let mut json: serde_json::Value = serde_json::from_str(&backup).unwrap();

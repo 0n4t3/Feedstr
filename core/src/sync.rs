@@ -1879,7 +1879,7 @@ mod tests {
         sync_ok(&b, &net).await;
         assert!(b.subscribed_feeds().unwrap().is_empty() && b.categories().unwrap().is_empty());
         // Backups keep everything this device has.
-        let backup = crate::import_export::export_backup(&a).unwrap();
+        let backup = crate::import_export::export_backup(&a).unwrap().json;
         let restored = Db::open_memory().unwrap();
         crate::import_export::import_backup(&restored, &backup).unwrap();
         assert_eq!(restored.subscribed_feeds().unwrap().len(), 2);

@@ -40,6 +40,9 @@ const FOLLOWS_HISTORY_SECS: i64 = 60 * 24 * 3600;
 const OVERLAP_SECS: i64 = 7 * 24 * 3600;
 /// Posts asked for at once when reading someone's whole history.
 const PAGE: usize = 100;
+/// The most events, and bytes of them, one read takes from relays.
+const MAX_READ_EVENTS: usize = 5_000;
+const MAX_READ_BYTES: usize = 32 << 20;
 /// Pages read per relay at most.
 const MAX_PAGES: usize = 50;
 /// A writer's own relays read for their history at most (relay lists can be long).
@@ -70,20 +73,40 @@ pub fn nostr_link(item_link: &str) -> Option<String> {
     (bech32 && kinds.iter().any(|kind| id.starts_with(kind))).then(|| format!("nostr:{id}"))
 }
 
+/// Where a domain says who its NIP-05 names are.
+pub const NIP05_PATH: &str = "/.well-known/nostr.json";
+
+/// The name and domain of a NIP-05 address (name@domain): a plain name, and
+/// a domain that is just that, so the lookup can't go anywhere else (to
+/// `evil.example` for `name@a@evil.example`, say).
+fn nip05_parts(address: &str) -> Option<(&str, &str)> {
+    let (name, domain) = address.trim().split_once('@')?;
+    let name_ok = name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let domain_ok = domain.contains('.')
+        && !domain.starts_with('.')
+        && domain.chars().all(|c| c.is_alphanumeric() || "-.".contains(c));
+    (name_ok && domain_ok).then_some((name, domain))
+}
+
 /// Whether the input looks like a NIP-05 address (name@domain).
 pub fn is_nip05(input: &str) -> bool {
-    let input = input.trim();
-    !input.contains("://")
-        && !input.contains(char::is_whitespace)
-        && input.split_once('@').is_some_and(|(_, domain)| domain.contains('.'))
+    nip05_parts(input).is_some()
 }
 
 /// Looks up the person behind a NIP-05 address.
 pub async fn resolve_nip05(http: &reqwest::Client, address: &str) -> Result<PublicKey> {
-    let (name, domain) = address.trim().split_once('@').context("not a NIP-05 address")?;
+    let (name, domain) = nip05_parts(address).context("not a NIP-05 address")?;
     let name = if name.is_empty() { "_".to_string() } else { name.to_lowercase() };
-    let url = reqwest::Url::parse_with_params(&format!("https://{domain}/.well-known/nostr.json"), [("name", &name)])?;
-    let response = http.get(url).send().await?.error_for_status()?;
+    let url = reqwest::Url::parse_with_params(&format!("https://{domain}{NIP05_PATH}"), [("name", &name)])?;
+    let response = http.get(url.clone()).send().await?;
+    // NIP-05: redirects must be ignored, or the domain's identities would be
+    // whatever the site redirected to says. (Natively they aren't followed;
+    // the browser follows them itself.)
+    anyhow::ensure!(
+        !response.status().is_redirection() && response.url() == &url,
+        "{domain} redirected the lookup elsewhere, which NIP-05 doesn't allow"
+    );
+    let response = response.error_for_status()?;
     let body = feeds::read_limited(response, 1 << 20).await?;
     let json: serde_json::Value = serde_json::from_slice(&body).context("not a NIP-05 server")?;
     let hex = json["names"][&name].as_str().with_context(|| format!("{domain} doesn't know {name}"))?;
@@ -136,7 +159,7 @@ impl Reader {
     ) -> Result<(Vec<Event>, Option<String>)> {
         let session = Session::new(&self.index, self.via).await;
         let (relays, mut names) = session.authors(&[author]).await;
-        let sources = history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index);
+        let sources = session.reachable(history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index)).await;
         let found = futures::future::join_all(filters.into_iter().map(|filter| session.query(&sources, filter))).await;
         let found = Ok((found.into_iter().flatten().collect::<Vec<_>>(), names.remove(&author)));
         session.finish(found, |(events, _)| events.is_empty()).await
@@ -148,7 +171,7 @@ impl Reader {
     pub(crate) async fn every_event_by(&self, author: PublicKey, kind: Kind) -> Result<Vec<Event>> {
         let session = Session::new(&self.index, self.via).await;
         let (relays, _) = session.authors(&[author]).await;
-        let sources = history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index);
+        let sources = session.reachable(history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index)).await;
         let base = Filter::new().kind(kind).author(author);
         let pages = futures::future::join_all(sources.iter().map(|relay| session.every(relay, base.clone()))).await;
         session.finish(Ok(pages.into_iter().flatten().collect::<Vec<_>>()), Vec::is_empty).await
@@ -184,6 +207,22 @@ impl Session {
         Self { client, index: index.to_vec(), connect_timeout, timeout, via }
     }
 
+    /// The relays (some named by other people) that may be connected to: the
+    /// user's own as they are, the others only if their names lead out to the
+    /// internet (see [`feeds::leading_outside`]). Through Tor, Tor looks the
+    /// names up, and its exits can't reach this network anyway.
+    async fn reachable(&self, relays: Vec<String>) -> Vec<String> {
+        if self.via.is_some() {
+            return relays;
+        }
+        let (own, others): (Vec<String>, Vec<String>) = relays.into_iter().partition(|r| self.index.contains(r));
+        let others = feeds::leading_outside(others).await;
+        // In the order given: the writer's relays first.
+        let mut kept = others;
+        kept.extend(own);
+        kept
+    }
+
     /// Closes the connections, and passes on what was found, unless it
     /// came to nothing (`empty`, or an error) because no relay could be
     /// reached: then that's the error, not "nothing found" (when Tor isn't
@@ -211,13 +250,29 @@ impl Session {
             }
         }
         self.client.try_connect().timeout(self.connect_timeout).await;
-        match self.client.fetch_events(targets).timeout(self.timeout).await {
-            Ok(events) => events.into_iter().filter(|event| asked_for(&filter, event)).collect(),
+        let mut stream = match self.client.stream_events(targets).timeout(self.timeout).await {
+            Ok(stream) => stream,
             Err(e) => {
                 log::warn!("reading long-form posts failed: {e}");
-                Vec::new()
+                return Vec::new();
+            }
+        };
+        // Taken as they come, up to a limit, so relays sending endless events
+        // can't fill memory (or, past the library's own limit, lose them all).
+        let (mut events, mut seen, mut bytes) = (Vec::new(), HashSet::new(), 0);
+        while let Some((relay, event)) = futures::StreamExt::next(&mut stream).await {
+            let Ok(event) = event else { continue };
+            if !asked_for(&filter, &event) || !seen.insert(event.id) {
+                continue;
+            }
+            bytes += event.content.len() + event.tags.iter().map(|tag| tag.as_slice().concat().len()).sum::<usize>();
+            events.push(event);
+            if events.len() >= MAX_READ_EVENTS || bytes >= MAX_READ_BYTES {
+                log::warn!("stopped reading at {} events, the most taken at once (last from {relay})", events.len());
+                break;
             }
         }
+        events
     }
 
     /// Where each author publishes, and their name.
@@ -264,7 +319,8 @@ impl Session {
         }
         let mut ranked: Vec<(&str, usize)> = coverage.into_iter().collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let mut chosen: Vec<String> = ranked.into_iter().take(MAX_CONTENT_RELAYS).map(|(r, _)| r.to_string()).collect();
+        let chosen: Vec<String> = ranked.into_iter().take(MAX_CONTENT_RELAYS).map(|(r, _)| r.to_string()).collect();
+        let mut chosen = self.reachable(chosen).await;
         chosen.extend(self.index.iter().filter(|r| r.as_str() != INDEX_RELAY).cloned());
         let chosen = unique(chosen);
 
@@ -315,7 +371,8 @@ impl Session {
         let posts = match newest {
             Some(newest) => self.posts(&[author], &relays, Some(update_since(newest))).await,
             None => {
-                let sources = history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index);
+                let sources =
+                    self.reachable(history_sources(relays.get(&author).map_or(&[][..], |r| r), &self.index)).await;
                 let pages = futures::future::join_all(sources.iter().map(|relay| self.history(relay, author))).await;
                 newest_versions(pages.into_iter().flatten().collect())
             }
@@ -439,6 +496,13 @@ mod tests {
         assert_eq!(parse_author("https://example.com/feed"), None);
         assert!(is_nip05("nate@mecca1.net") && is_nip05("_@example.com"));
         assert!(!is_nip05("https://user@example.com/feed") && !is_nip05("example.com"));
+        // Only a plain name and domain: the lookup can't be sent anywhere else.
+        for other in
+            ["a@b@evil.example", "a@evil.example/x", "a@evil.example:8080", "a@evil.example?x", "a b@c.example"]
+        {
+            assert!(!is_nip05(other), "{other}");
+        }
+        assert!(is_nip05(" Name.Last-1@bücher.example "));
     }
 
     #[tokio::test]

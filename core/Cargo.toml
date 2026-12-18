@@ -16,7 +16,7 @@ feed-rs = "3.0.0"
 flate2 = "1.1.10"
 futures = "0.3.34"
 log = "0.4.34"
-nostr-connect = "0.45.2"
+nostr-connect = "0.45.3"
 nostr-sdk = "0.45.6"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 quick-xml = "0.42"

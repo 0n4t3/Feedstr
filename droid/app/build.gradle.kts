@@ -32,7 +32,8 @@ tasks.register<Exec>("cargoBuild") {
     workingDir = rootProject.projectDir
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "-o", rustLibs.path,
-        "build", "--profile", "android", "-p", "feedstr-droid",
+        // --locked: exactly the versions in Cargo.lock (the ones audited), never newer ones.
+        "build", "--locked", "--profile", "android", "-p", "feedstr-droid",
     )
     doFirst {
         environment("ANDROID_NDK_HOME", ndk.get().asFile.path)

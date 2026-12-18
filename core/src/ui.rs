@@ -1572,8 +1572,10 @@ impl App {
                         } else {
                             "Open in browser  ↗"
                         };
-                        if html::opens(&item.link) && ui.button(open).on_hover_text("O").clicked() {
-                            ui.ctx().open_url(OpenUrl::new_tab(&item.link));
+                        if let Some(link) = html::openable(&item.link)
+                            && ui.button(open).on_hover_text("O").clicked()
+                        {
+                            ui.ctx().open_url(OpenUrl::new_tab(link));
                         }
                         if let Some(link) = nostr.filter(|_| self.platform.opens_nostr_links())
                             && ui.button("Open in Nostr app  ↗").clicked()
@@ -1632,8 +1634,10 @@ impl App {
             if pressed(Key::M) {
                 self.set_read(&item.key, item.unread);
             }
-            if pressed(Key::O) && html::opens(&item.link) {
-                ctx.open_url(OpenUrl::new_tab(&item.link));
+            if pressed(Key::O)
+                && let Some(link) = html::openable(&item.link)
+            {
+                ctx.open_url(OpenUrl::new_tab(link));
             }
         }
         if pressed(Key::R) {

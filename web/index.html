@@ -4,8 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light dark">
-    <!-- No scripts from other sites: the page may hold a Sync Key. (The inline
-         script is trunk's loader; nothing a feed sends is ever put into the page.) -->
+    <!-- No scripts from other sites: the page may hold a Sync Key. The one
+         inline script is trunk's loader: after each build, csp_hash.py (a hook
+         in Trunk.toml) replaces 'unsafe-inline' with its hash, so no other
+         inline script could run. Nothing a feed sends is ever put into the page. -->
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self' https: wss: ws://localhost:* ws://127.0.0.1:*; img-src 'self' data:; frame-src nostr: gemini:; style-src 'self' 'unsafe-inline'">
     <title>Feedstr</title>

@@ -480,13 +480,15 @@ impl Db {
     /// Deletes the account's data plus `more`, all or nothing, then makes sure
     /// none of it can be recovered from the database files.
     fn wipe(&self, more: &str) -> Result<()> {
-        self.conn.execute_batch(&format!(
-            "BEGIN;
-             DELETE FROM feeds; DELETE FROM items; DELETE FROM state; DELETE FROM revs; DELETE FROM filters;
+        // A transaction that rolls back if any of it fails (a plain BEGIN in
+        // the batch would stay open on the connection after an error).
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(&format!(
+            "DELETE FROM feeds; DELETE FROM items; DELETE FROM state; DELETE FROM revs; DELETE FROM filters;
              DELETE FROM local_categories; DELETE FROM sync_shadow; DELETE FROM state_shadow;
-             DELETE FROM relay_docs; DELETE FROM decrypted; DELETE FROM relays; {more}
-             COMMIT;"
+             DELETE FROM relay_docs; DELETE FROM decrypted; DELETE FROM relays; {more}"
         ))?;
+        tx.commit()?;
         // Old versions of pages live on in the write-ahead log, and pages freed
         // before secure_delete was on in the file itself: rewrite both.
         let checkpoint = || self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
@@ -1576,7 +1578,7 @@ impl Db {
             if !self.erased_before_joining(erased_at)? {
                 self.delete_meta(KEPT)?;
             } else if self.meta(KEPT)?.is_none() {
-                self.set_meta(KEPT, &crate::import_export::export_backup(self)?)?;
+                self.set_meta(KEPT, &crate::import_export::kept_backup(self)?)?;
             }
             self.wipe_account(false)?;
             self.set_meta("erased_at", &erased_at.to_string())?;
@@ -1861,7 +1863,7 @@ mod tests {
         db.store_fetched(feed, "T", "", &[("a".into(), item(1_000))]).unwrap();
         db.joining_account().unwrap();
         // Stopped after the wipe, before the data was put back.
-        db.set_meta(KEPT, &crate::import_export::export_backup(&db).unwrap()).unwrap();
+        db.set_meta(KEPT, &crate::import_export::kept_backup(&db).unwrap()).unwrap();
         db.wipe_account(false).unwrap();
         assert!(db.subscribed_feeds().unwrap().is_empty());
         // The next start puts it back.

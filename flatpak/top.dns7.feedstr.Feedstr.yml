@@ -40,7 +40,7 @@ modules:
           - droid/app/build
           - droid/.gradle
     build-commands:
-      - cargo build --release -p feedstr
+      - cargo build --release --locked -p feedstr
       - install -Dm755 target/release/feedstr /app/bin/feedstr
       - install -Dm644 flatpak/top.dns7.feedstr.Feedstr.desktop -t /app/share/applications
       - install -Dm644 flatpak/top.dns7.feedstr.Feedstr.metainfo.xml -t /app/share/metainfo

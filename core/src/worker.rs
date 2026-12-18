@@ -505,6 +505,8 @@ pub fn spawn(store: &Store, ctx: eframe::egui::Context, platform: Arc<dyn Platfo
 
 struct Worker {
     db: Conn,
+    /// The browser's HTTP client (natively, `proxied` has them all).
+    #[cfg(target_arch = "wasm32")]
     http: reqwest::Client,
     /// HTTP clients for feeds fetched through Tor or I2P.
     #[cfg(not(target_arch = "wasm32"))]
@@ -544,6 +546,7 @@ impl Worker {
         let cancel_connect = Arc::default();
         Worker {
             db,
+            #[cfg(target_arch = "wasm32")]
             http: feeds::http_client(),
             #[cfg(not(target_arch = "wasm32"))]
             proxied: proxy::Clients::default(),
@@ -1160,7 +1163,7 @@ impl Worker {
             let (_, domain) = input.trim().split_once('@').context("not a NIP-05 address")?;
             let site = format!("https://{domain}/");
             let reached = proxy::effective_route(&site, "", tor_everything)?;
-            longform::author_url(&longform::resolve_nip05(&self.http_for(reached, &site)?, input).await?)
+            longform::author_url(&longform::resolve_nip05(&self.http_for(reached, &site).await?, input).await?)
         } else {
             let typed = feeds::typed_url(input)?.to_string();
             let chosen = proxy::route_for(&typed, route.unwrap_or(Route::Direct).key())?;
@@ -1173,7 +1176,7 @@ impl Worker {
                 // directly is just what going through it should avoid.
                 typed
             } else {
-                match feeds::discover(&self.http_for(reached, &typed)?, input).await {
+                match feeds::discover(&self.http_for(reached, &typed).await?, input).await {
                     Ok(url) => url,
                     // Most sites don't let browser pages read them; the other
                     // devices fetch the feed (and report it if it isn't one).
@@ -1197,20 +1200,27 @@ impl Worker {
     async fn look_up_youtube(&self, url: &youtube::ChannelUrl) -> Result<youtube::Channel> {
         const YOUTUBE: &str = "https://www.youtube.com/";
         let route = proxy::effective_route(YOUTUBE, "", proxy::tor_everything(&self.db))?;
-        youtube::look_up(&self.http_for(route, YOUTUBE)?, url).await
+        youtube::look_up(&self.http_for(route, YOUTUBE).await?, url).await
     }
 
     /// The HTTP client for the feed at `url`, fetched through `route`.
+    /// Directly, it reaches into the local network only as far as `url`
+    /// itself does (see [`feeds::local_reach`]): never where a site out on
+    /// the internet redirects or links to.
     #[cfg(not(target_arch = "wasm32"))]
-    fn http_for(&self, route: Route, url: &str) -> Result<reqwest::Client> {
+    async fn http_for(&self, route: Route, url: &str) -> Result<reqwest::Client> {
         let parsed = reqwest::Url::parse(url).ok();
         let site = parsed.as_ref().and_then(|u| u.host_str()).unwrap_or(url);
-        self.proxied.get(&self.http, route, &proxy::proxy_address(&self.db, route), site)
+        let reach = match (&parsed, route) {
+            (Some(parsed), Route::Direct) => feeds::local_reach(parsed).await,
+            _ => feeds::LocalReach::None,
+        };
+        self.proxied.get(route, &proxy::proxy_address(&self.db, route), site, &reach)
     }
 
     /// The browser can't use proxies: such feeds are fetched by the other devices.
     #[cfg(target_arch = "wasm32")]
-    fn http_for(&self, route: Route, _url: &str) -> Result<reqwest::Client> {
+    async fn http_for(&self, route: Route, _url: &str) -> Result<reqwest::Client> {
         match route {
             Route::Direct => Ok(self.http.clone()),
             _ => bail!("the browser can't fetch feeds through Tor or I2P"),
@@ -1311,7 +1321,7 @@ impl Worker {
             let seen = self.db.fetch_info(url)?.etag;
             // Its files directly, or through Tor if everything goes through Tor.
             let route = if tor_everything { Route::Tor } else { Route::Direct };
-            let fetched = match (self.reader().await, self.http_for(route, url)) {
+            let fetched = match (self.reader().await, self.http_for(route, url).await) {
                 (Ok(reader), Ok(http)) => {
                     nsite::fetch(&reader, &http, route, &self.db, url, &gateway, seen.as_deref()).await
                 }
@@ -1365,7 +1375,7 @@ impl Worker {
             };
         }
         let cache = self.db.fetch_info(url)?;
-        let fetched = match self.http_for(route, url) {
+        let fetched = match self.http_for(route, url).await {
             Ok(http) => feeds::fetch(&http, url, &cache).await,
             Err(e) => Err(e),
         };
@@ -1488,6 +1498,21 @@ impl Worker {
                     1 => done += " (1 was already subscribed)",
                     n => done += &format!(" ({n} were already subscribed)"),
                 }
+                if import.skipped > 0 {
+                    let entries =
+                        if import.skipped == 1 { "1 entry".into() } else { format!("{} entries", import.skipped) };
+                    done += &format!(". Left out {entries} that Feedstr can't fetch");
+                }
+                if !import.local.is_empty() {
+                    // Named, so feeds on the local network from someone else's file don't go unnoticed.
+                    let shown: Vec<&str> = import.local.iter().take(3).map(String::as_str).collect();
+                    let more = import.local.len() - shown.len();
+                    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                    done += &format!(
+                        ". On this device or its local network: {}{more} (unsubscribe if you don't know them)",
+                        shown.join(", ")
+                    );
+                }
                 done
             }
             FileKind::Backup => {
@@ -1500,11 +1525,24 @@ impl Worker {
     /// Returns where the file was saved, or `None` if the user cancelled.
     async fn export(&self, kind: FileKind) -> Result<Option<String>> {
         let date = chrono::Local::now().format("%Y-%m-%d");
-        let (name, content) = match kind {
-            FileKind::Opml => (format!("feedstr-feeds-{date}.opml"), import_export::export_opml(&self.db)?),
-            FileKind::Backup => (format!("feedstr-backup-{date}.json"), import_export::export_backup(&self.db)?),
+        let (name, content, text_left_out) = match kind {
+            FileKind::Opml => (format!("feedstr-feeds-{date}.opml"), import_export::export_opml(&self.db)?, false),
+            FileKind::Backup => {
+                let file = import_export::export_backup(&self.db)?;
+                (format!("feedstr-backup-{date}.json"), file.json, file.text_left_out)
+            }
         };
-        Ok(self.platform.save_file(kind, name, content.into_bytes()).await?.map(|place| format!("Saved to {place}")))
+        let saved = self.platform.save_file(kind, name, content.into_bytes()).await?;
+        Ok(saved.map(|place| {
+            let mut done = format!("Saved to {place}");
+            if text_left_out {
+                done += &format!(
+                    ". To keep it under {} MB, the text of articles that aren't favorites was left out",
+                    import_export::MAX_IMPORT_BYTES >> 20
+                );
+            }
+            done
+        }))
     }
 
     async fn sync(&self, options: Options) -> SyncOutcome {

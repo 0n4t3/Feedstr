@@ -276,8 +276,8 @@ pub fn markdown_to_html(markdown: &str) -> String {
 /// (`file:` paths, other apps' links) is left as plain text.
 pub fn link_target(href: &str) -> Option<String> {
     let href = href.trim();
-    if opens(href) {
-        return Some(href.to_string());
+    if let Some(link) = openable(href) {
+        return Some(link);
     }
     let id = href.strip_prefix("nostr:")?;
     let bech32 = !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
@@ -295,6 +295,18 @@ pub fn is_web_link(link: &str) -> bool {
 /// page (in a Gemini browser, if there is one).
 pub fn opens(link: &str) -> bool {
     is_web_link(link) || crate::gemini::typed_url(link).is_ok()
+}
+
+/// The link as it is handed to the browser (or Gemini browser), if it can
+/// be opened (see [`opens`]): as the address parser writes it, not as the
+/// feed did, so what opens is exactly what was checked (spaces and quotes
+/// escaped, nothing a program opening it could read as more than one).
+pub fn openable(link: &str) -> Option<String> {
+    let link = link.trim();
+    if is_web_link(link) {
+        return reqwest::Url::parse(link).ok().map(String::from);
+    }
+    crate::gemini::typed_url(link).ok().map(String::from)
 }
 
 /// All of an item's text, without markup.
@@ -595,7 +607,8 @@ mod tests {
         let find = |text: &str| *spans.iter().find(|s| s.text == text).unwrap();
         assert!(find("bold").bold && find("soft").italic && find("old").strike && find("code").code);
         assert!(find("A").bold, "table headers are bold");
-        assert_eq!(find("link").link.as_deref(), Some("https://x.example"));
+        // As the address parser writes it, which is what gets opened.
+        assert_eq!(find("link").link.as_deref(), Some("https://x.example/"));
         assert_eq!(find("[Image: a cat]").link.as_deref(), Some("https://x.example/cat.png"));
         assert_eq!(find("mention").link.as_deref(), Some("https://ditto.pub/npub1abc"));
     }

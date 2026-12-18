@@ -104,6 +104,7 @@ fn link_line(line: &str) -> Option<(&str, &str)> {
 pub fn gemfeed(text: &str, page: &Url) -> Option<Feed> {
     let mut title = None;
     let mut items: Vec<(String, Item)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut preformatted = false;
     let latest = crate::clock::now_ms() / 1000 + 24 * 3600;
     for line in text.lines() {
@@ -121,7 +122,7 @@ pub fn gemfeed(text: &str, page: &Url) -> Option<Feed> {
             let name = label[10..].trim_start_matches(|c: char| c.is_whitespace() || "-–—:".contains(c)).trim();
             let published = date.and_hms_opt(12, 0, 0).map_or(0, |noon| noon.and_utc().timestamp());
             let published = if (1..=latest).contains(&published) { published } else { 0 };
-            if items.len() < feeds::MAX_ITEMS && !items.iter().any(|(guid, _)| guid == link.as_str()) {
+            if items.len() < feeds::MAX_ITEMS && seen.insert(link.to_string()) {
                 let item = Item {
                     title: feeds::truncate(name.to_string(), feeds::MAX_TITLE_BYTES),
                     link: link.to_string(),

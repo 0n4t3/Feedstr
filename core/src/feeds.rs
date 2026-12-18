@@ -23,6 +23,9 @@ pub const MAX_ITEMS: usize = 5_000;
 const DAY_SECS: i64 = 24 * 3600;
 /// Larger downloads are refused, so a broken or hostile server can't fill memory.
 pub const MAX_FEED_BYTES: usize = 20 << 20;
+/// Longer `ETag` and `Last-Modified` values are ignored: they'd be stored,
+/// and sent back with every later request.
+const MAX_CACHE_HEADER_BYTES: usize = 1_000;
 
 pub struct Feed {
     pub title: String,
@@ -36,9 +39,154 @@ pub enum Fetched {
     Feed(Feed, FetchInfo),
 }
 
+/// Which addresses on this device or its local network a direct request may
+/// reach. Checked where names actually lead, when connecting, so that a name
+/// that only looks like any other (`127.0.0.1.nip.io`, or one an attacker
+/// points at a router) can't be used to get around [`may_lead_to`].
 #[cfg(not(target_arch = "wasm32"))]
-pub fn http_client() -> reqwest::Client {
-    http_client_builder(Route::Direct).build().expect("valid HTTP client configuration")
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LocalReach {
+    /// None: everything out on the internet.
+    None,
+    /// Only this host (a feed that is itself on the local network, under a
+    /// name that leads there): not where it redirects or links to.
+    Host(String),
+    /// Any: the feed's address says it's on the local network (`nas`,
+    /// `192.168.1.5`, `printer.local`), as before.
+    All,
+}
+
+/// How far a direct request for `url` (a feed, or a page typed in) may reach
+/// into the local network: as far as the address itself goes. A name that
+/// leads into the local network to begin with is the user's own; one that
+/// doesn't gets [`LocalReach::None`], so nothing it leads on to can either.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn local_reach(url: &Url) -> LocalReach {
+    if is_local_address(url) {
+        return LocalReach::All;
+    }
+    // Addresses written as numbers that aren't local aren't looked up.
+    let Some(name) = url.domain() else { return LocalReach::None };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let port = url.port_or_known_default().unwrap_or(443);
+    let lookup = tokio::net::lookup_host((name.as_str(), port));
+    let local = match tokio::time::timeout(std::time::Duration::from_secs(10), lookup).await {
+        Ok(Ok(mut addresses)) => addresses.any(|address| is_local_ip(address.ip())),
+        _ => false,
+    };
+    if local { LocalReach::Host(name) } else { LocalReach::None }
+}
+
+/// A client for direct requests that may reach the local network only as
+/// far as `reach` says. (Addresses written as numbers aren't looked up, so
+/// [`may_lead_to`] still checks those.)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn direct_client(reach: &LocalReach) -> reqwest::Client {
+    let builder = http_client_builder(Route::Direct);
+    let builder = match reach {
+        LocalReach::All => builder,
+        _ => builder.dns_resolver(PublicResolver::new(reach)),
+    };
+    builder.build().expect("valid HTTP client configuration")
+}
+
+/// The addresses (web or relay) whose names lead only out to the internet,
+/// looked up here, all at once. For servers someone else names (a writer's
+/// relays, an nsite's file servers), which a library connects to itself: a
+/// name that looks like any other could otherwise send Feedstr into the
+/// local network. Names that can't be found are left out too.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn leading_outside(addresses: Vec<String>) -> Vec<String> {
+    let checks = addresses.into_iter().map(|address| async move {
+        let url = Url::parse(&address).ok()?;
+        let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = url.port_or_known_default().unwrap_or(443);
+        let lookup = tokio::net::lookup_host((host, port));
+        let found: Vec<std::net::SocketAddr> =
+            tokio::time::timeout(std::time::Duration::from_secs(10), lookup).await.ok()?.ok()?.collect();
+        (!found.is_empty() && !found.iter().any(|a| is_local_ip(a.ip()))).then_some(address)
+    });
+    futures::future::join_all(checks).await.into_iter().flatten().collect()
+}
+
+/// In the browser, which decides where pages may connect.
+#[cfg(target_arch = "wasm32")]
+pub async fn leading_outside(addresses: Vec<String>) -> Vec<String> {
+    addresses
+}
+
+/// A refused name: it only leads to this device or its local network.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct LeadsLocal(pub String);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Display for LeadsLocal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is on this device or its local network, where a site out on the internet can't send Feedstr",
+            self.0
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::error::Error for LeadsLocal {}
+
+/// Looks names up like the system does, leaving out addresses on this
+/// device or its local network (except for the hosts allowed).
+#[cfg(not(target_arch = "wasm32"))]
+struct PublicResolver {
+    /// Names that may lead into the local network: the feed's own host, if
+    /// allowed, and the system's proxies (which requests go through when set).
+    allowed: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PublicResolver {
+    fn new(reach: &LocalReach) -> Self {
+        let mut allowed = system_proxy_hosts();
+        if let LocalReach::Host(name) = reach {
+            allowed.push(name.clone());
+        }
+        Self { allowed }
+    }
+}
+
+/// The hosts of the proxies set in the environment, which reqwest uses (and
+/// looks up) unless told otherwise.
+#[cfg(not(target_arch = "wasm32"))]
+fn system_proxy_hosts() -> Vec<String> {
+    let names = ["http_proxy", "https_proxy", "all_proxy"];
+    let values = names.iter().flat_map(|name| [std::env::var(name), std::env::var(name.to_ascii_uppercase())]);
+    values
+        .flatten()
+        .filter_map(|value| {
+            let value = if value.contains("://") { value } else { format!("http://{value}") };
+            Url::parse(&value).ok()?.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        })
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let name = name.as_str().trim_end_matches('.').to_ascii_lowercase();
+        let allowed = self.allowed.contains(&name);
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if allowed {
+                return Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs);
+            }
+            // A name leading both out to the internet and into the local network is used for the former only.
+            let public: Vec<_> = found.into_iter().filter(|address| !is_local_ip(address.ip())).collect();
+            if public.is_empty() {
+                return Err(Box::new(LeadsLocal(name)) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// The settings every native HTTP client shares (proxied ones too, see
@@ -51,6 +199,10 @@ pub fn http_client_builder(route: Route) -> reqwest::ClientBuilder {
     let redirects = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 10 {
             attempt.error("too many redirects")
+        } else if attempt.previous().last().is_some_and(|from| from.path() == crate::longform::NIP05_PATH) {
+            // NIP-05 lookups mustn't be redirected: not followed, and refused
+            // (see `longform::resolve_nip05`).
+            attempt.stop()
         } else if attempt.previous().last().is_some_and(|from| !may_lead_to(from, attempt.url())) {
             attempt.error("redirected to an address on this device or its network")
         } else if !reachable(route, attempt.url()) {
@@ -107,24 +259,37 @@ pub fn is_local_address(url: &Url) -> bool {
 pub fn is_local_ip(ip: std::net::IpAddr) -> bool {
     use std::net::{IpAddr, Ipv4Addr};
     let local_v4 = |ip: Ipv4Addr| {
-        let carrier_nat = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
-        ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || carrier_nat
+        let [a, b, c, _] = ip.octets();
+        let carrier_nat = a == 100 && b & 0xc0 == 64;
+        // "This network" (0.0.0.0/8), IETF protocol assignments (192.0.0.0/24),
+        // benchmarking (198.18.0.0/15), multicast and reserved (224.0.0.0 and up).
+        let special = a == 0 || (a, b, c) == (192, 0, 0) || (a == 198 && b & 0xfe == 18) || a >= 224;
+        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_broadcast() || carrier_nat || special
     };
     match ip {
         IpAddr::V4(ip) => local_v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(ip) => local_v4(ip),
-            // Loopback, unspecified, unique local (fc00::/7) and link-local (fe80::/10).
-            None => {
-                let first = ip.segments()[0];
-                ip.is_loopback() || ip.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            // An IPv4 address inside: mapped (::ffff:a.b.c.d), or NAT64's
+            // well-known prefix (64:ff9b::/96), which leads to that address.
+            let nat64 = segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+            let suffix = Ipv4Addr::from((u32::from(segments[6]) << 16) | u32::from(segments[7]));
+            let embedded = ip.to_ipv4_mapped().or(nat64.then_some(suffix));
+            match embedded {
+                Some(ip) => local_v4(ip),
+                // Loopback, unspecified, unique local (fc00::/7), link-local
+                // (fe80::/10), the old site-local (fec0::/10) and multicast (ff00::/8).
+                None => {
+                    let first = segments[0];
+                    ip.is_loopback()
+                        || ip.is_unspecified()
+                        || first & 0xfe00 == 0xfc00
+                        || first & 0xffc0 == 0xfe80
+                        || first & 0xffc0 == 0xfec0
+                        || first & 0xff00 == 0xff00
+                }
             }
-        },
+        }
     }
 }
 
@@ -139,10 +304,12 @@ pub fn may_lead_to(from: &Url, to: &Url) -> bool {
 
 pub async fn fetch(http: &reqwest::Client, url: &str, cache: &FetchInfo) -> Result<Fetched> {
     let mut request = http.get(url);
-    if let Some(etag) = &cache.etag {
+    // (Values stored before they were limited are left out too.)
+    let usable = |value: &Option<String>| value.clone().filter(|v| v.len() <= MAX_CACHE_HEADER_BYTES);
+    if let Some(etag) = usable(&cache.etag) {
         request = request.header(IF_NONE_MATCH, etag);
     }
-    if let Some(modified) = &cache.last_modified {
+    if let Some(modified) = usable(&cache.last_modified) {
         request = request.header(IF_MODIFIED_SINCE, modified);
     }
     let response = request.send().await?;
@@ -150,7 +317,10 @@ pub async fn fetch(http: &reqwest::Client, url: &str, cache: &FetchInfo) -> Resu
         return Ok(Fetched::NotModified);
     }
     let response = response.error_for_status()?;
-    let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
+    let header = |name| {
+        let value = response.headers().get(name).and_then(|v| v.to_str().ok());
+        value.filter(|v| v.len() <= MAX_CACHE_HEADER_BYTES).map(String::from)
+    };
     let info = FetchInfo { etag: header(ETAG), last_modified: header(LAST_MODIFIED) };
     // Relative links are relative to where the feed ended up after redirects.
     let base = response.url().to_string();
@@ -450,8 +620,55 @@ mod tests {
             while stream.write_all(&chunk).is_ok() {}
         });
         let cache = FetchInfo { etag: None, last_modified: None };
-        let error = fetch(&http_client(), &url, &cache).await.err().expect("refused");
+        let error = fetch(&direct_client(&LocalReach::None), &url, &cache).await.err().expect("refused");
         assert!(error.to_string().contains("too large"), "{error}");
+    }
+
+    /// A server on this device answering one request with `answer`, and
+    /// handing over the request it got.
+    fn answer_once(answer: String) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let (mut request, mut byte) = (Vec::new(), [0u8]);
+            while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                request.push(byte[0]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&request).to_lowercase());
+            let _ = stream.write_all(answer.as_bytes());
+        });
+        (address, rx)
+    }
+
+    #[tokio::test]
+    async fn oversized_cache_headers_are_ignored() {
+        let rss = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>T</title></channel></rss>"#;
+        let long = "a".repeat(MAX_CACHE_HEADER_BYTES + 1);
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nETag: \"{long}\"\r\n\
+             Last-Modified: {long}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rss}",
+            rss.len()
+        );
+        let (address, request) = answer_once(answer);
+        // Stored before there was a limit.
+        let cache = FetchInfo { etag: Some(long.clone()), last_modified: Some(long) };
+        let fetched = fetch(&direct_client(&LocalReach::All), &format!("{address}/feed.xml"), &cache).await.unwrap();
+        let request = request.recv().unwrap();
+        assert!(!request.contains("if-none-match") && !request.contains("if-modified-since"), "{request}");
+        let Fetched::Feed(_, info) = fetched else { panic!("not fetched") };
+        assert_eq!((info.etag, info.last_modified), (None, None));
+    }
+
+    #[tokio::test]
+    async fn nip05_lookups_arent_redirected() {
+        let answer = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\n\r\n";
+        let (address, _) = answer_once(answer.into());
+        let url = format!("{address}{}?name=a", crate::longform::NIP05_PATH);
+        let response = direct_client(&LocalReach::All).get(url).send().await.unwrap();
+        assert!(response.status().is_redirection());
     }
 
     #[test]
@@ -549,6 +766,79 @@ mod tests {
         // Only ever to web addresses.
         assert!(!may_lead_to(&url("https://blog.example/"), &url("file:///etc/passwd")));
         assert!(!may_lead_to(&url("https://blog.example/"), &url("ftp://blog.example/feed")));
+    }
+
+    #[test]
+    fn special_addresses_count_as_local() {
+        for local in ["0.1.2.3", "192.0.0.8", "198.18.0.1", "198.19.255.255", "224.0.0.1", "255.255.255.254"] {
+            assert!(is_local_ip(local.parse().unwrap()), "{local}");
+        }
+        for local in ["64:ff9b::7f00:1", "64:ff9b::c0a8:101", "fec0::1", "ff02::1", "::ffff:10.0.0.1"] {
+            assert!(is_local_ip(local.parse().unwrap()), "{local}");
+        }
+        for public in ["198.20.0.1", "192.0.2.1", "223.255.255.255", "64:ff9b::808:808", "2606:4700::1111"] {
+            assert!(!is_local_ip(public.parse().unwrap()), "{public}");
+        }
+    }
+
+    /// A web server on this computer that redirects to `redirect` (if any)
+    /// and otherwise answers with a feed. Returns its port.
+    fn local_server(redirect: impl Fn(u16) -> Option<String> + Send + 'static) -> u16 {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let (mut request, mut byte) = (Vec::new(), [0u8]);
+                while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                    request.push(byte[0]);
+                }
+                let answer = match redirect(port) {
+                    Some(to) if request.starts_with(b"GET /start") => {
+                        format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
+                    }
+                    _ => {
+                        let rss = "<rss version=\"2.0\"><channel><title>Local</title></channel></rss>";
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{rss}", rss.len())
+                    }
+                };
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn names_leading_into_the_local_network_are_refused() {
+        let cache = FetchInfo { etag: None, last_modified: None };
+        let port = local_server(|_| None);
+        // "localhost" leads to this computer, whatever it looks like: only
+        // a client allowed to reach it (or everything local) gets there.
+        let url = format!("http://localhost:{port}/feed.xml");
+        let error = fetch(&direct_client(&LocalReach::None), &url, &cache).await.err().expect("refused");
+        assert!(error.chain().any(|cause| cause.is::<LeadsLocal>()), "{error:#}");
+        let own = LocalReach::Host("localhost".into());
+        assert!(matches!(fetch(&direct_client(&own), &url, &cache).await, Ok(Fetched::Feed(..))));
+        assert!(matches!(fetch(&direct_client(&LocalReach::All), &url, &cache).await, Ok(Fetched::Feed(..))));
+
+        // Nor by a redirect, which the address check alone let through.
+        let port = local_server(|port| Some(format!("http://localhost:{port}/feed.xml")));
+        let start = format!("http://127.0.0.1:{port}/start");
+        let error = fetch(&direct_client(&LocalReach::None), &start, &cache).await.err().expect("refused");
+        assert!(error.chain().any(|cause| cause.is::<LeadsLocal>()), "{error:#}");
+        // A feed's own host is allowed, not the hosts it sends Feedstr on to.
+        let other = LocalReach::Host("127.0.0.1".into());
+        assert!(fetch(&direct_client(&other), &start, &cache).await.is_err());
+
+        // How far a feed may reach goes by its own address.
+        let reach = |text: &str| {
+            let url = Url::parse(text).unwrap();
+            async move { local_reach(&url).await }
+        };
+        assert_eq!(reach("http://nas/feed").await, LocalReach::All);
+        assert_eq!(reach("http://192.168.1.5/feed").await, LocalReach::All);
+        assert_eq!(reach("http://8.8.8.8/feed").await, LocalReach::None);
+        assert_eq!(reach("nsite:npub1x").await, LocalReach::None);
     }
 
     #[test]

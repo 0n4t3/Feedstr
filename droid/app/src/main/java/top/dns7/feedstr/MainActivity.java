@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -86,6 +87,8 @@ public class MainActivity extends NativeActivity {
     private final HashMap<Integer, byte[]> toSave = new HashMap<>();
     /** Requests that went to a signer app. */
     private final HashSet<Integer> signerRequests = new HashSet<>();
+    /** Of those, the ones asking for the user's key (get_public_key). */
+    private final HashSet<Integer> keyRequests = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -566,7 +569,14 @@ public class MainActivity extends NativeActivity {
                     .putExtra("type", "get_public_key")
                     .putExtra("permissions", permissions);
             signerRequests.add(request);
-            startActivityForResult(intent, request);
+            keyRequests.add(request);
+            try {
+                startActivityForResult(intent, request);
+            } catch (ActivityNotFoundException e) {
+                signerRequests.remove(request);
+                keyRequests.remove(request);
+                nativeSignerAnswer(request, null);
+            }
         });
     }
 
@@ -582,6 +592,12 @@ public class MainActivity extends NativeActivity {
             return "ask";
         }
         Uri uri = Uri.parse("content://" + app + "." + type.toUpperCase(java.util.Locale.ROOT));
+        // Any app can claim a provider's name first: only the chosen signer's
+        // own is asked (it is sent what to encrypt and decrypt).
+        ProviderInfo provider = getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
+        if (provider == null || !app.equals(provider.packageName)) {
+            return "ask";
+        }
         String[] question = {content, pubkey, account.getString("pubkey", "")};
         try (Cursor cursor = getContentResolver().query(uri, question, null, null, null)) {
             if (cursor == null) {
@@ -610,8 +626,15 @@ public class MainActivity extends NativeActivity {
     public void signerAsk(int request, String type, String content, String pubkey) {
         runOnUiThread(() -> {
             SharedPreferences account = signer();
+            String app = account.getString("package", null);
+            // Only ever the signer app chosen when signing in: without one, any
+            // app taking nostrsigner: links could be offered what to decrypt.
+            if (app == null) {
+                nativeSignerAnswer(request, null);
+                return;
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(SIGNER_SCHEME + content))
-                    .setPackage(account.getString("package", null))
+                    .setPackage(app)
                     .putExtra("type", type)
                     .putExtra("pubkey", pubkey)
                     .putExtra("current_user", account.getString("pubkey", ""));
@@ -626,14 +649,22 @@ public class MainActivity extends NativeActivity {
     }
 
     private void signerAnswered(int request, int result, Intent intent) {
+        boolean askedForKey = keyRequests.remove(request);
         String answer = null;
         if (result == RESULT_OK && intent != null) {
             String event = intent.getStringExtra("event");
             answer = event != null ? event : intent.getStringExtra("result");
             String app = intent.getStringExtra("package");
-            if (app != null && answer != null) {
-                // The answer to get_public_key: remember the app and account.
-                signer().edit().putString("package", app).putString("pubkey", answer).apply();
+            if (askedForKey) {
+                if (app == null || answer == null) {
+                    // Without knowing which app answered, later requests
+                    // couldn't be sent to it alone: not signed in.
+                    answer = null;
+                } else {
+                    // The answer to get_public_key: remember the app and account.
+                    // (Only then: other answers can carry "package" too.)
+                    signer().edit().putString("package", app).putString("pubkey", answer).apply();
+                }
             }
         }
         nativeSignerAnswer(request, answer);

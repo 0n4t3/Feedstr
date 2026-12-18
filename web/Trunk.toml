@@ -2,3 +2,10 @@
 # project site is served from /<repo>/, not the domain root).
 [build]
 public_url = "./"
+
+# Swaps 'unsafe-inline' in the page's script-src for the hash of trunk's
+# inline loader, which changes with every build (see csp_hash.py).
+[[hooks]]
+stage = "post_build"
+command = "python3"
+command_arguments = ["csp_hash.py"]

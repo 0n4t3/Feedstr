@@ -211,6 +211,7 @@ mod native {
     use anyhow::{Context, Result};
 
     use super::Route;
+    use crate::feeds::LocalReach;
 
     /// Requests through Tor and I2P take longer than direct ones.
     const PROXIED_TIMEOUT: Duration = Duration::from_secs(90);
@@ -221,20 +222,19 @@ mod native {
     pub struct Clients {
         /// (route, proxy address, Tor isolation tag) -> client
         made: Mutex<HashMap<(Route, String, String), reqwest::Client>>,
+        /// Clients for direct requests, by how far they may reach into the local network.
+        direct: Mutex<HashMap<LocalReach, reqwest::Client>>,
     }
 
     impl Clients {
         /// The client for a feed on `site` (its host name) fetched through
-        /// `route`'s proxy at `address` (`direct` for those fetched directly).
-        pub fn get(
-            &self,
-            direct: &reqwest::Client,
-            route: Route,
-            address: &str,
-            site: &str,
-        ) -> Result<reqwest::Client> {
+        /// `route`'s proxy at `address`; one fetched directly may reach into
+        /// the local network as far as `reach` says.
+        pub fn get(&self, route: Route, address: &str, site: &str, reach: &LocalReach) -> Result<reqwest::Client> {
             if route == Route::Direct {
-                return Ok(direct.clone());
+                let mut direct = self.direct.lock().unwrap();
+                let client = direct.entry(reach.clone()).or_insert_with(|| crate::feeds::direct_client(reach));
+                return Ok(client.clone());
             }
             let isolation = if route == Route::Tor { super::isolation_tag(site) } else { String::new() };
             let mut made = self.made.lock().unwrap();

@@ -381,8 +381,10 @@ In **Settings → Import & export**:
   changes win and nothing is deleted, so an old backup can't undo anything.
   Backups don't include your Sync Key, relay list or device settings.
 
-Files over 100 MB can't be imported. Imported data goes to your relays with
-the next sync, or when you close the app.
+Files over 100 MB can't be imported. If a full backup would be bigger than
+that, it leaves out the text of articles that aren't favorites: they keep their
+titles and links, and favorites keep everything. Imported data goes to your
+relays with the next sync, or when you close the app.
 
 ## Deleting your data
 
